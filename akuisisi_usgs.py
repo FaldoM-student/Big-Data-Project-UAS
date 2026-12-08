@@ -9,7 +9,7 @@ DB_CONFIG = {
     "port": 3307,
     "user": "root",
     "password": "",
-    "database": "db_gempa_bmkg"
+    "database": "db_gempa_usgs"
 }
 
 # 2. Konfigurasi API USGS
@@ -44,9 +44,6 @@ def ambil_dan_simpan_data():
         print(f"Gagal terhubung ke database: {err}")
         return
 
-    # Kosongkan data lama BMKG agar dataset murni dari USGS (hapus baris ini jika ingin digabung)
-    cursor.execute("DELETE FROM data_gempa WHERE sumber_endpoint != 'usgs'")
-    conn.commit()
 
     sql_insert = """
     INSERT IGNORE INTO data_gempa
