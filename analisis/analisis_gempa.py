@@ -5,11 +5,13 @@ Input : dataset_gempa_usgs.csv (hasil ekspor akuisisi_usgs.py milik Sil), kolom:
         id_gempa, tanggal, jam, datetime_utc, latitude, longitude, magnitudo,
         kedalaman_km, wilayah, potensi, sumber_endpoint, waktu_ambil
         (data USGS 2024-2026, magnitudo >= 4.0, sekitar Indonesia; waktu dalam UTC)
-Output: gempa_bersih.csv, statistik_zona.csv, jumlah_harian.csv, jumlah_bulanan.csv
+Output: gempa_bersih.csv, statistik_zona.csv, jumlah_harian.csv, jumlah_bulanan.csv,
+        lonjakan_harian.csv
         (untuk Power BI)
 
 Jalankan:  python analisis_gempa.py [dataset_gempa_usgs.csv] [folder_output]
 """
+import math
 import re
 import sys
 import pandas as pd
@@ -48,13 +50,6 @@ def _status_tsunami(row):
     if "tidak berpotensi" in t:
         return "Tidak berpotensi tsunami"
     return "Berpotensi tsunami" if "berpotensi" in t else "Tidak ada info"
-
-
-def _kode_wilayah(wilayah):
-    """Feed gempaterkini menulis wilayah seperti '108 km Tenggara MELONGUANE-SULUT';
-    ambil bagian huruf besar di ujung -> 'SULUT'. Feed gempadirasakan tidak punya kode ini."""
-    m = re.search(r"\s([A-Z][A-Z.\-]+)$", str(wilayah).strip())
-    return m.group(1).split("-")[-1] if m else "-"
 
 
 def _negara(wilayah):
@@ -102,8 +97,6 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     df["kelas_magnitudo"] = pd.cut(df["magnitudo"], [0, 3, 4, 5, 6, 10],
                                    labels=["<3", "3-4", "4-5", "5-6", ">=6"], right=False)
     df["status_tsunami"] = df.apply(_status_tsunami, axis=1)
-    df["dirasakan"] = df["potensi"].where(df["sumber_endpoint"] == "gempadirasakan", "")
-    df["kode_wilayah"] = df["wilayah"].map(_kode_wilayah)
     df["negara"] = df["wilayah"].map(_negara)
     df["zona"] = [_zona(la, lo, ng) for la, lo, ng in zip(df["latitude"], df["longitude"], df["negara"])]
     return df
@@ -148,6 +141,30 @@ def monthly_counts(df: pd.DataFrame) -> pd.DataFrame:
               .reset_index().rename(columns={"waktu_wib": "bulan"}))
 
 
+def lonjakan_harian(df: pd.DataFrame, jendela=90, min_jumlah=5, ambang=0.001) -> pd.DataFrame:
+    """Hari dengan >= 5 gempa di satu zona dan peluang Poisson < 0,1%
+    terhadap rata-rata 90 hari sebelumnya."""
+    tgl = pd.to_datetime(df["tanggal_wib"])
+    semua_hari = pd.date_range(tgl.min(), tgl.max())
+    harian = pd.crosstab(tgl, df["zona"]).reindex(semua_hari, fill_value=0)
+    maks = df.groupby([tgl, df["zona"]])["magnitudo"].max()
+    rata2 = harian.rolling(jendela).mean().shift(1)  # hari ini tidak ikut dihitung
+    hasil = []
+    for zona in harian.columns:
+        for hari, n, lam in zip(semua_hari, harian[zona], rata2[zona]):
+            if n < min_jumlah or pd.isna(lam):
+                continue
+            # peluang muncul n gempa atau lebih = 1 - P(0 sampai n-1)
+            suku = total = math.exp(-lam)
+            for k in range(1, n):
+                suku *= lam / k
+                total += suku
+            if 1 - total < ambang:
+                hasil.append((hari.date(), zona, n, round(lam, 2), maks[(hari, zona)]))
+    kolom = ["tanggal_wib", "zona", "jumlah", "rata2_90hari", "mag_maks"]
+    return pd.DataFrame(hasil, columns=kolom).sort_values(["tanggal_wib", "zona"])
+
+
 # ---------- 5. Jalankan semua & ekspor ----------
 
 def run(raw: pd.DataFrame, out_dir: str = ".") -> pd.DataFrame:
@@ -156,6 +173,7 @@ def run(raw: pd.DataFrame, out_dir: str = ".") -> pd.DataFrame:
     zone_stats(df).to_csv(f"{out_dir}/statistik_zona.csv", index=False)
     daily_counts(df).to_csv(f"{out_dir}/jumlah_harian.csv", index=False)
     monthly_counts(df).to_csv(f"{out_dir}/jumlah_bulanan.csv", index=False)
+    lonjakan_harian(df).to_csv(f"{out_dir}/lonjakan_harian.csv", index=False)
     return df
 
 
